@@ -98,6 +98,8 @@
   const AREAS = {
     region: area(BBOX),
     galil: area({ west: 34.9, south: 32.52, east: 35.8, north: 33.32 }),
+    // הנוף מהבניין ברחוב הרב פנחס מילר 5, נוף הגליל (הר יונה ג'): קרקע בלבד, בלי מבנים
+    nof: Object.assign(area({ west: 35.013, south: 32.458, east: 35.673, north: 32.998 }), { viewpoint: { lon: 35.3432, lat: 32.7284 } }),
   };
   const KM_X = AREAS.region.kmX, HALF_Z = AREAS.region.halfZ;
 
@@ -110,6 +112,9 @@
     ];
   }
 
+  const esriUrl = (b, w, h) => 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export?bbox=' +
+    [b.west, b.south, b.east, b.north].join(',') + `&bboxSR=4326&imageSR=4326&size=${w},${h}&format=jpg&f=image`;
+
   // היכן החלון נמצא בתוך תמונת הלוויין: [הזזה x, הזזה y, רוחב, גובה] ביחידות 0..1
   function satRect(a) {
     const b = a.bbox, w = BBOX.east - BBOX.west, h = BBOX.north - BBOX.south;
@@ -117,7 +122,7 @@
   }
 
   const api = { PALETTE, BBOX, FRAME_W, FRAME_H, STEP_MS, DELAY_MS, MAX_HEIGHT, AREAS, KM_X, HALF_Z,
-    colorToHeight, decodeFrame, smoothFrame, frameTimes, frameUrl, toScene, satRect };
+    colorToHeight, decodeFrame, smoothFrame, frameTimes, frameUrl, toScene, satRect, esriUrl };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Core = api;
 })(this);

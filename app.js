@@ -23,7 +23,7 @@
   uniform float hasRelief, meter, noiseScale, opacity;
   out vec4 outColor;
 
-  const float FOV = 0.55;
+  uniform float fov, kmUnit, hazeA, hazeB;
   const vec3 SUN = normalize(vec3(-0.65, 0.62, 0.43));
 
   vec2 uvOf(vec3 p) { return vec2(p.x * 0.5 + 0.5, p.z / halfZ * 0.5 + 0.5); }
@@ -74,7 +74,7 @@
 
   void main() {
     vec2 q = (gl_FragCoord.xy * 2.0 - res) / res.y;
-    vec3 rd = normalize(fwd + (q.x * right + q.y * up) * FOV);
+    vec3 rd = normalize(fwd + (q.x * right + q.y * up) * fov);
     vec3 col = mix(vec3(0.045, 0.08, 0.13), vec3(0.16, 0.27, 0.42), clamp(rd.y + 0.5, 0.0, 1.0));
 
     // קרקע
@@ -92,9 +92,10 @@
       vec3 mn = min(a0, a1), mx = max(a0, a1);
       float s0 = max(max(max(mn.x, mn.y), mn.z), 0.0), s1 = min(min(mx.x, mx.y), mx.z);
       float t = s0, prev = s0;
+      float stepMin = 70.0 / (kmUnit * 1000.0);
       vec3 entry = eye + rd * s0;
       if (s1 > s0 && entry.y < groundY(entry.xz) - 0.002) wall = true;   // דופן החתך בשולי המפה
-      for (int i = 0; i < 360; i++) {
+      for (int i = 0; i < 560; i++) {
         if (wall) { tGround = s0; break; }
         if (t > s1) break;
         vec3 p = eye + rd * t;
@@ -109,7 +110,7 @@
           break;
         }
         prev = t;
-        t += max(0.0025, gap * 0.35);
+        t += max(stepMin, gap * 0.35);
       }
     }
     if (tGround < 1e4) {
@@ -122,7 +123,7 @@
                                   groundY(p.xz - vec2(0.0, e)) - groundY(p.xz + vec2(0.0, e))));
         float lit = max(dot(nrm, SUN), 0.0);
         g = pow(g, vec3(0.9)) * (0.55 + 0.75 * lit);
-        g = mix(g, vec3(0.36, 0.47, 0.62), clamp((tGround - 1.2) * 0.14, 0.0, 0.45));   // אובך במרחק
+        g = mix(g, vec3(0.6, 0.7, 0.82), clamp((tGround * kmUnit - hazeA) * hazeB, 0.0, 0.8));   // אובך במרחק
       }
       vec3 s = p + SUN * (max(top * 0.35 + seaY() - p.y, 0.0) / SUN.y);
       float shade = cloudAt(uvOf(s)).y * opacity;
@@ -188,7 +189,7 @@
   gl.useProgram(prog);
   const U = {};
   for (const n of ['res', 'eye', 'fwd', 'right', 'up', 'frameA', 'frameB', 'ground', 'noise', 'blend', 'halfZ', 'top', 'hasGround', 'hasFrame', 'byHeight',
-    'relief', 'satRect', 'hasRelief', 'meter', 'noiseScale', 'opacity']) {
+    'relief', 'satRect', 'hasRelief', 'meter', 'noiseScale', 'opacity', 'fov', 'kmUnit', 'hazeA', 'hazeB']) {
     U[n] = gl.getUniformLocation(prog, n);
   }
   gl.uniform1i(U.frameA, 0);
@@ -236,29 +237,43 @@
   }
   loadImage('region', MAPS.region);
   loadImage('galil', MAPS.galil.sat);
-  let heights = null;
-  const reliefTex = gl.createTexture();
-  gl.activeTexture(gl.TEXTURE5);
-  gl.bindTexture(gl.TEXTURE_2D, reliefTex);
-  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, 1, 1, 0, gl.RED, gl.FLOAT, new Float32Array(1));
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  function setHeights(int16) {
-    heights = int16;
+
+  // גבהי קרקע במטרים, תמונה אחת לכל אזור
+  const reliefs = {}, heightData = {};
+  function makeReliefTex(w, h, data) {
+    const t = gl.createTexture();
     gl.activeTexture(gl.TEXTURE5);
-    gl.bindTexture(gl.TEXTURE_2D, reliefTex);
+    gl.bindTexture(gl.TEXTURE_2D, t);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, MAPS.galil.w, MAPS.galil.h, 0, gl.RED, gl.FLOAT, Float32Array.from(int16));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, w, h, 0, gl.RED, gl.FLOAT, data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
   }
-  if (MAPS.galil.heightsUrl) {
-    fetch(MAPS.galil.heightsUrl).then((r) => r.text()).then((t) => setHeights(decodeHeights(t))).catch(() => {});
-  } else {
-    setHeights(decodeHeights(MAPS.galil.heights));
-  }
+  const blankRelief = makeReliefTex(1, 1, new Float32Array(1));
   function decodeHeights(base64) {   // מטרים כמספרים של 16 ביט, מקודדים כטקסט
     return new Int16Array(Uint8Array.from(atob(base64.trim()), (ch) => ch.charCodeAt(0)).buffer);
+  }
+  function loadHeights(key, src) {
+    const set = (text) => {
+      const d = decodeHeights(text);
+      heightData[key] = { d, w: src.w, h: src.h };
+      reliefs[key] = makeReliefTex(src.w, src.h, Float32Array.from(d));
+    };
+    if (src.heightsUrl) fetch(src.heightsUrl).then((r) => r.text()).then(set).catch(() => {});
+    else set(src.heights);
+  }
+  loadHeights('galil', MAPS.galil);
+
+  // הנוף מהבניין בנוף הגליל: נטען רק כשמבקשים אותו (הצילום נמשך חי מ-Esri)
+  const NOF = window.NOF_DATA || null;
+  let nofRequested = false;
+  function ensureArea(key) {
+    if (key !== 'nof' || nofRequested || !NOF) return;
+    nofRequested = true;
+    loadImage('nof', C.esriUrl(C.AREAS.nof.bbox, 2048, 2048));
+    loadHeights('nof', NOF);
   }
 
   // רעש תלת-ממדי חוזר, לצורת "צמר גפן"
@@ -388,6 +403,7 @@
       if (age >= 2) s += ` לפני כ-${age} שעות; הדף לא עודכן מאז.`;
     }
     if (!grounds.region) s += ' מפת הרקע עדיין נטענת.';
+    if (areaKey === 'nof' && !grounds.nof) s += ' צילום הנוף נטען, זה לוקח כחצי דקה.';
     if ($('status').textContent !== s) $('status').textContent = s;
   }
 
@@ -396,7 +412,11 @@
   const VIEWS = {
     region: { tilt: [0.0, 0.75, 2.8], top: [0.0, 1.5, 3.1], side: [0.0, 0.14, 2.6], minDist: 0.8, exag: 11, cover: 100 },
     galil: { tilt: [-0.15, 0.42, 2.1], top: [0.0, 1.5, 2.9], side: [0.5, 0.17, 2.0], minDist: 0.35, exag: 4, cover: 55 },
+    // הנוף מחלון הבניין: סיבוב (0 = צפון), זווית מבט, בלי מרחק
+    nof: { tilt: [2.4, -0.1, 0], exag: 1, cover: 80, firstPerson: true },
   };
+  let fov = 0.5;                       // זום בתצוגת הבניין
+  const HEADINGS = ['צפון', 'צפון-מזרח', 'מזרח', 'דרום-מזרח', 'דרום', 'דרום-מערב', 'מערב', 'צפון-מערב'];
   let areaKey = 'region';
   let [yaw, pitch, dist] = VIEWS.region.tilt;
   let drag = null;
@@ -404,22 +424,40 @@
   canvas.addEventListener('pointerup', () => { drag = null; });
   canvas.addEventListener('pointermove', (e) => {
     if (!drag) return;
-    yaw -= (e.clientX - drag[0]) * 0.006;
-    pitch = Math.max(0.06, Math.min(1.5, pitch + (e.clientY - drag[1]) * 0.005));
+    if (VIEWS[areaKey].firstPerson) {
+      yaw -= (e.clientX - drag[0]) * 0.004 * (fov / 0.5);
+      pitch = Math.max(-0.6, Math.min(0.8, pitch + (e.clientY - drag[1]) * 0.004 * (fov / 0.5)));
+    } else {
+      yaw -= (e.clientX - drag[0]) * 0.006;
+      pitch = Math.max(0.06, Math.min(1.5, pitch + (e.clientY - drag[1]) * 0.005));
+    }
     drag = [e.clientX, e.clientY];
   });
-  canvas.addEventListener('wheel', (e) => { e.preventDefault(); dist = Math.max(VIEWS[areaKey].minDist, Math.min(7, dist * Math.exp(e.deltaY * 0.001))); }, { passive: false });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (VIEWS[areaKey].firstPerson) { fov = Math.max(0.15, Math.min(1.0, fov * Math.exp(e.deltaY * 0.001))); return; }
+    dist = Math.max(VIEWS[areaKey].minDist, Math.min(7, dist * Math.exp(e.deltaY * 0.001)));
+  }, { passive: false });
   for (const b of document.querySelectorAll('[data-view]')) b.addEventListener('click', () => { [yaw, pitch, dist] = VIEWS[areaKey][b.dataset.view]; });
   function showArea(key) {
     areaKey = key;
     const v = VIEWS[key];
     [yaw, pitch, dist] = v.tilt;
+    fov = 0.5;
+    ensureArea(key);
+    $('viewBtns').style.display = v.firstPerson ? 'none' : 'flex';
+    $('nofControls').style.display = v.firstPerson ? 'flex' : 'none';
+    $('heading').hidden = !v.firstPerson;
     $('exag').value = v.exag; $('exagVal').textContent = '×' + v.exag;
     $('cover').value = v.cover;
     for (const b of document.querySelectorAll('[data-area]')) b.setAttribute('aria-pressed', String(b.dataset.area === key));
     for (const c of cities) c.el.hidden = c.area !== key;
+    showStatus();
   }
   for (const b of document.querySelectorAll('[data-area]')) b.addEventListener('click', () => showArea(b.dataset.area));
+  if (!NOF) document.querySelector('[data-area=nof]').hidden = true;      // אין נתונים לנוף הבניין בגרסה הזו
+  for (const b of document.querySelectorAll('[data-dir]')) b.addEventListener('click', () => { yaw = Number(b.dataset.dir) * Math.PI / 180; pitch = -0.1; });
+  $('floor').addEventListener('input', () => { $('floorVal').textContent = $('floor').value; });
 
   let playing = true, hold = 0, seek = null;
   $('play').addEventListener('click', () => { playing = !playing; $('play').textContent = playing ? 'עצור' : 'נגן'; });
@@ -442,11 +480,12 @@
   })();
 
   // גובה הקרקע (מטרים) בנקודה בגליל
-  function heightAt(lon, lat) {
-    const b = C.AREAS.galil.bbox, W = MAPS.galil.w, H = MAPS.galil.h;
-    const i = Math.max(0, Math.min(W - 1, Math.floor((lon - b.west) / (b.east - b.west) * W)));
-    const j = Math.max(0, Math.min(H - 1, Math.floor((b.north - lat) / (b.north - b.south) * H)));
-    return heights ? heights[j * W + i] : 0;
+  function heightAt(key, lon, lat) {
+    const hd = heightData[key], b = C.AREAS[key].bbox;
+    if (!hd) return 0;
+    const i = Math.max(0, Math.min(hd.w - 1, Math.floor((lon - b.west) / (b.east - b.west) * hd.w)));
+    const j = Math.max(0, Math.min(hd.h - 1, Math.floor((b.north - lat) / (b.north - b.south) * hd.h)));
+    return hd.d[j * hd.w + i];
   }
   const PLACES = {
     region: [['ירושלים', 35.21, 31.78], ['תל אביב', 34.78, 32.08], ['חיפה', 34.99, 32.79], ['באר שבע', 34.79, 31.25],
@@ -454,6 +493,9 @@
     galil: [['צפת', 35.496, 32.965], ['הר מירון', 35.415, 32.998], ['טבריה', 35.533, 32.793], ['הכנרת', 35.59, 32.825],
       ['כרמיאל', 35.296, 32.915], ['נצרת', 35.3, 32.7], ['הר תבור', 35.39, 32.687], ['קריית שמונה', 35.57, 33.207],
       ['עכו', 35.075, 32.925], ['נהריה', 35.095, 33.005], ['חיפה', 34.99, 32.81]],
+    nof: [['הר תבור', 35.39, 32.687], ['נצרת', 35.3, 32.70], ['עפולה', 35.29, 32.61], ['הרי הגלבוע', 35.41, 32.48],
+      ['מגידו', 35.18, 32.585], ['רכס הכרמל', 35.05, 32.69], ['שפרעם', 35.17, 32.805], ['טבריה', 35.53, 32.79],
+      ['צפת', 35.497, 32.965], ['כפר תבור', 35.42, 32.69], ['יפיע', 35.27, 32.68], ['הרי נצרת', 35.33, 32.72]],
   };
   const cities = Object.entries(PLACES).flatMap(([key, list]) => list.map(([name, lon, lat]) => {
     const el = document.createElement('div');
@@ -505,19 +547,32 @@
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     gl.viewport(0, 0, w, h);
 
-    const area = C.AREAS[areaKey], relief = areaKey === 'galil';
+    const area = C.AREAS[areaKey], firstPerson = !!VIEWS[areaKey].firstPerson, relief = areaKey === 'galil' || firstPerson;
     const exag = Number($('exag').value);
     const meter = 0.001 / area.kmX * 2 * exag;             // כמה יחידות סצנה הן מטר אחד של גובה
-    const target = [0, relief ? 700 * meter : 0.05, 0];
-    // במסך צר מתרחקים כדי שכל האזור ייכנס
-    const d = dist * Math.max(1, 1.25 / (innerWidth / innerHeight));
-    const eye = [target[0] + d * Math.cos(pitch) * Math.sin(yaw), target[1] + d * Math.sin(pitch), target[2] + d * Math.cos(pitch) * Math.cos(yaw)];
-    const fwd = norm([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
+    let eye, fwd;
+    if (firstPerson) {
+      // עומדים בחלון הבניין: גובה הקרקע + קומה (כ-3 מטר לקומה)
+      const v = area.viewpoint, p = C.toScene(v.lon, v.lat, area);
+      const ground = heightData[areaKey] ? heightAt(areaKey, v.lon, v.lat) : 500;
+      eye = [p[0], (ground + 450 + 1.6 + (Number($('floor').value) - 1) * 3) * meter, p[1]];
+      const cp = Math.cos(pitch);
+      fwd = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp];
+      const deg = ((yaw * 180 / Math.PI) % 360 + 360) % 360;
+      $('heading').textContent = 'מביט לכיוון ' + HEADINGS[Math.round(deg / 45) % 8];
+    } else {
+      const target = [0, relief ? 700 * meter : 0.05, 0];
+      // במסך צר מתרחקים כדי שכל האזור ייכנס
+      const d = dist * Math.max(1, 1.25 / (innerWidth / innerHeight));
+      eye = [target[0] + d * Math.cos(pitch) * Math.sin(yaw), target[1] + d * Math.sin(pitch), target[2] + d * Math.cos(pitch) * Math.cos(yaw)];
+      fwd = norm([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
+    }
+    const fovNow = firstPerson ? fov : 0.55;
     const right = norm(cross(fwd, [0, 1, 0]));
     const up = cross(right, fwd);
     const top = C.MAX_HEIGHT * meter;
 
-    [[0, a === null ? emptyTex : frames.get(a)], [1, b === null ? emptyTex : frames.get(b)], [2, grounds[areaKey] || emptyTex], [5, reliefTex]].forEach(([unit, tex]) => {
+    [[0, a === null ? emptyTex : frames.get(a)], [1, b === null ? emptyTex : frames.get(b)], [2, grounds[areaKey] || emptyTex], [5, reliefs[areaKey] || blankRelief]].forEach(([unit, tex]) => {
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_2D, tex);
     });
@@ -531,7 +586,11 @@
     gl.uniform4fv(U.satRect, C.satRect(area));
     gl.uniform1f(U.hasRelief, relief ? 1 : 0);
     gl.uniform1f(U.meter, meter);
-    gl.uniform1f(U.noiseScale, relief ? 2.6 : 1);
+    gl.uniform1f(U.noiseScale, firstPerson ? 3.4 : relief ? 2.6 : 1);
+    gl.uniform1f(U.fov, fovNow);
+    gl.uniform1f(U.kmUnit, area.kmX / 2);
+    gl.uniform1f(U.hazeA, firstPerson ? 6 : 50);
+    gl.uniform1f(U.hazeB, firstPerson ? 0.03 : 0.0033);
     gl.uniform1f(U.opacity, Number($('cover').value) / 100);
     gl.uniform1f(U.top, top);
     gl.uniform1f(U.hasGround, grounds[areaKey] ? 1 : 0);
@@ -541,10 +600,10 @@
 
     for (const c of cities) {
       if (c.area !== areaKey) continue;
-      if (relief) c.m = heightAt(c.lon, c.lat);
+      if (relief) c.m = heightAt(areaKey, c.lon, c.lat);
       const rel = [c.p[0] - eye[0], (relief ? (c.m + 450) * meter : 0) - eye[1], c.p[1] - eye[2]];
       const z = dot(rel, fwd);
-      const x = dot(rel, right) / (z * 0.55), y = dot(rel, up) / (z * 0.55);
+      const x = dot(rel, right) / (z * fovNow), y = dot(rel, up) / (z * fovNow);
       c.el.style.display = z > 0 ? '' : 'none';
       c.el.style.left = (innerWidth / 2 + x * innerHeight / 2) + 'px';
       c.el.style.top = (innerHeight / 2 - y * innerHeight / 2) + 'px';

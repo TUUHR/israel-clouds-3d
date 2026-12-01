@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>עננים בתלת-ממד מהלוויין</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1420; color: #e8eef6; font-family: "Segoe UI", Arial, sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  .panel { position: fixed; background: rgba(11, 20, 32, .82); border: 1px solid #2b3d55; border-radius: 12px; padding: 10px 14px; }
+  #head { top: 12px; right: 12px; }
+  #head h1 { margin: 0; font-size: 17px; }
+  #clock { font-size: 26px; font-variant-numeric: tabular-nums; margin: 2px 0; }
+  #status { font-size: 13px; color: #9fb3cc; max-width: 330px; }
+  #bar { bottom: 12px; left: 12px; right: 12px; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; font-size: 14px; }
+  #time { flex: 1 1 260px; direction: ltr; }
+  button, select { background: #1c2c42; color: inherit; border: 1px solid #3a5273; border-radius: 8px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  button:hover, select:hover { background: #26405f; }
+  label { display: flex; align-items: center; gap: 6px; }
+  .city[hidden] { display: none; }
+  .city.west { transform: translate(calc(-100% + 3px), -50%); display: flex; align-items: center; gap: 4px; flex-direction: row-reverse; }
+  .city.west::after { margin: 0; }
+  #areas { display: flex; gap: 6px; margin: 6px 0 2px; }
+  button[aria-pressed="true"] { background: #2f6fb3; border-color: #7fb6ee; }
+  #legend { top: 12px; left: 12px; font-size: 12px; direction: ltr; text-align: center; }
+  #scale { width: 220px; height: 12px; border-radius: 4px; margin: 4px 0; }
+  #legend .ends { display: flex; justify-content: space-between; }
+  /* חלון קטן: פקדים מצומצמים, כדי שהעננים לא יוסתרו */
+  @media (max-width: 700px), (max-height: 520px) {
+    #head { padding: 4px 8px; } #head h1, #status { font-size: 11px; max-width: 220px; } #clock { font-size: 16px; }
+    #bar { padding: 4px 8px; gap: 4px 8px; font-size: 11px; bottom: 4px; left: 4px; right: 4px; }
+    #bar button, #bar select { padding: 1px 6px; } #exag, #cover { width: 70px; } #time { flex-basis: 120px; }
+  }
+  .city { position: fixed; transform: translate(-50%, -100%); font-size: 13px; text-shadow: 0 0 4px #000, 0 0 4px #000; pointer-events: none; white-space: nowrap; text-align: center; }
+  .city::after { content: ""; display: block; width: 5px; height: 5px; margin: 2px auto -3px; border-radius: 50%; background: #ffd45e; box-shadow: 0 0 4px #000; }
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="תצוגת עננים בתלת-ממד. גרירה מסובבת, גלגלת מקרבת"></canvas>
+<div id="labels"></div>
+
+<div class="panel" id="head">
+  <h1>עננים מעל ישראל והסביבה</h1>
+  <div id="areas">
+    <button data-area="region" aria-pressed="true">כל האזור</button>
+    <button data-area="galil" aria-pressed="false">נוף הגליל</button>
+  </div>
+  <div id="clock">--:--</div>
+  <div id="status" role="status">טוען...</div>
+</div>
+
+<div class="panel" id="legend" hidden>
+  <div>גובה צמרת הענן (ק"מ)</div>
+  <canvas id="scale" width="220" height="12"></canvas>
+  <div class="ends"><span>0.3</span><span>8</span><span>16</span></div>
+</div>
+
+<div class="panel" id="bar">
+  <button id="play">עצור</button>
+  <input id="time" type="range" min="0" max="1000" value="0" aria-label="זמן">
+  <label>מהירות <select id="speed"><option value="2">איטית</option><option value="4" selected>רגילה</option><option value="9">מהירה</option></select></label>
+  <label>טווח <select id="hours"><option value="3">3 שעות</option><option value="6" selected>6 שעות</option><option value="12">12 שעות</option></select></label>
+  <label>הגבהה <input id="exag" type="range" min="1" max="30" value="11"> <span id="exagVal">×11</span></label>
+  <label>עננים <input id="cover" type="range" min="0" max="100" value="100" aria-label="אטימות העננים"></label>
+  <label><input id="colors" type="checkbox"> צבע לפי גובה</label>
+  <span style="display:flex;gap:6px">
+    <button data-view="tilt">משופע</button>
+    <button data-view="top">מלמעלה</button>
+    <button data-view="side">מהצד</button>
+  </span>
+  <span style="color:#9fb3cc;font-size:12px">נתונים: © EUMETSAT. גובה הצמרת נמדד בלוויין; עובי הענן משוער. קרקע: Esri, Maxar, Earthstar Geographics. גבהים: Mapzen Terrain Tiles.</span>
+</div>
+
+<script src="web-config.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

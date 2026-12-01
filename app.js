@@ -23,7 +23,7 @@
   uniform float hasRelief, meter, noiseScale, opacity;
   uniform sampler2D bldg, nearGround;    // גובה בניינים (מטרים כפול 2) וצילום חד של האזור הקרוב
   uniform vec4 nearRect;                 // האזור הקרוב בסצנה: x0, z0, רוחב, עומק
-  uniform float hasNear, hasNearTex;
+  uniform float hasNear, hasNearTex, cloudSteps;
   out vec4 outColor;
 
   uniform float fov, kmUnit, hazeA, hazeB;
@@ -119,24 +119,28 @@
         }
         prev = t;
         // צעד קטן ליד העין (כדי לא לפספס בתים), גדל עם המרחק
-        float stepMin = hasNear > 0.5 ? (2.0 + 0.004 * t * mPerUnit) / mPerUnit : 70.0 / mPerUnit;
+        float stepMin = hasNear > 0.5 ? (2.0 + 0.006 * t * mPerUnit) / mPerUnit : 70.0 / mPerUnit;
         t += max(stepMin, gap * 0.35);
       }
     }
     if (tGround < 1e4) {
       vec3 p = eye + rd * tGround;
       vec2 uv = uvOf(p);
-      vec3 g = hasGround > 0.5 ? texture(ground, uv).rgb : vec3(0.12, 0.2, 0.25);
+      // גודל פיקסל מסך על הקרקע, לבחירת רמת הפירוט של הצילום
+      float pf = tGround * 2.0 * fov / res.y * 2.5;
+      vec3 g = vec3(0.12, 0.2, 0.25);
+      if (hasGround > 0.5) g = textureLod(ground, uv, max(0.0, log2(pf / (2.0 / float(textureSize(ground, 0).x))))).rgb;
       vec2 nu = nearUV(p.xz);
       bool near = inNear(nu);
-      if (near && hasNearTex > 0.5) g = texture(nearGround, nu).rgb;
+      if (near && hasNearTex > 0.5) g = textureLod(nearGround, nu, max(0.0, log2(pf / (nearRect.z / float(textureSize(nearGround, 0).x))))).rgb;
       if (hasRelief > 0.5) {
         float e = near ? 3.0 / (kmUnit * 1000.0) : 0.004;
         vec3 nrm = normalize(vec3(groundY(p.xz - vec2(e, 0.0)) - groundY(p.xz + vec2(e, 0.0)), 2.0 * e,
                                   groundY(p.xz - vec2(0.0, e)) - groundY(p.xz + vec2(0.0, e))));
         float lit = max(dot(nrm, SUN), 0.0);
         // קירות בניינים: צבע אחיד (בלי למתוח את צבע הגג), גגות נשארים כמו בצילום
-        if (near && nrm.y < 0.55 && texture(bldg, nu).r > 0.0) g = vec3(0.78, 0.74, 0.68);
+        float bm = near ? texture(bldg, nu).r * 127.5 : 0.0;
+        if (bm > 0.0 && p.y / meter - (texture(relief, uvOf(p)).r + SEA) < bm - 0.8) g = vec3(0.78, 0.74, 0.68);
         g = pow(g, vec3(0.9)) * (0.55 + 0.75 * lit);
         g = mix(g, vec3(0.6, 0.7, 0.82), clamp((tGround * kmUnit - hazeA) * hazeB, 0.0, 0.8));   // אובך במרחק
       }
@@ -158,14 +162,14 @@
     float lm = top / 0.31;               // קנה המידה של שכבת העננים
     if (far > near && opacity > 0.01) {
       const int STEPS = 220;
-      float dt = max((far - near) / float(STEPS), 0.0035 * lm);
+      float dt = max((far - near) / cloudSteps, 0.0035 * lm);
       float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
       float t = near + dt * jitter;
       vec3 acc = vec3(0.0);
       float alpha = 0.0;
       float phase = 1.0 + 0.35 * pow(max(dot(rd, SUN), 0.0), 4.0);
       for (int i = 0; i < STEPS; i++) {
-        if (t > far) break;
+        if (t > far || float(i) >= cloudSteps) break;
         vec3 p = eye + rd * t;
         float d = density(p, false);
         if (d > 0.002) {
@@ -205,7 +209,7 @@
   const U = {};
   for (const n of ['res', 'eye', 'fwd', 'right', 'up', 'frameA', 'frameB', 'ground', 'noise', 'blend', 'halfZ', 'top', 'hasGround', 'hasFrame', 'byHeight',
     'relief', 'satRect', 'hasRelief', 'meter', 'noiseScale', 'opacity', 'fov', 'kmUnit', 'hazeA', 'hazeB',
-    'bldg', 'nearGround', 'nearRect', 'hasNear', 'hasNearTex']) {
+    'bldg', 'nearGround', 'nearRect', 'hasNear', 'hasNearTex', 'cloudSteps']) {
     U[n] = gl.getUniformLocation(prog, n);
   }
   gl.uniform1i(U.frameA, 0);
@@ -290,7 +294,7 @@
   let bldgTex = null;
   // מצייר את מיקומי הבניינים לתמונה: ערך האדום = גובה במטרים כפול 2
   function buildBuildings() {
-    const N = 2560, c = document.createElement('canvas');
+    const N = 4096, c = document.createElement('canvas');
     c.width = N; c.height = N;
     const x = c.getContext('2d');
     x.fillStyle = '#000'; x.fillRect(0, 0, N, N);
@@ -321,7 +325,7 @@
     loadImage('nof', C.esriUrl(C.AREAS.nof.bbox, 2048, 2048));
     loadHeights('nof', NOF);
     if (BLD) {
-      loadImage('nofNear', C.esriUrl(BLD.near, 2560, 2560));
+      loadImage('nofNear', C.esriUrl(BLD.near, 3200, 3200));
       setTimeout(buildBuildings, 50);
     }
   }
@@ -564,7 +568,7 @@
 
   const clockFmt = new Intl.DateTimeFormat('he-IL', { timeZone: 'Asia/Jerusalem', weekday: 'short', hour: '2-digit', minute: '2-digit' });
 
-  let last = performance.now(), slow = 0, maxWidth = 1300;
+  let last = performance.now(), slow = 0, maxWidth = 1800;
   function frame(now) {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
@@ -593,8 +597,10 @@
 
     // מצייר ברזולוציה מופחתת כדי לרוץ חלק גם בכרטיס מסך חלש
     if (dt > 0.045) slow++; else slow = Math.max(0, slow - 1);
-    if (slow > 25 && maxWidth > 600) { maxWidth -= 200; slow = 0; }   // מחשב שלא עומד בקצב: פחות רזולוציה
-    const scale = Math.min(1, maxWidth / innerWidth);
+    const q = $('quality').value;
+    if (q === 'auto' && slow > 40 && maxWidth > 1100) { maxWidth -= 200; slow = 0; }   // מחשב שלא עומד בקצב: מעט פחות רזולוציה
+    const cap = q === 'auto' ? maxWidth : Number(q);
+    const scale = Math.min(Math.min(devicePixelRatio || 1, 1.5), cap / innerWidth);
     const w = Math.round(innerWidth * scale), h = Math.round(innerHeight * scale);
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     gl.viewport(0, 0, w, h);
@@ -649,6 +655,7 @@
     }
     gl.uniform1f(U.hasNear, firstPerson && bldgTex ? 1 : 0);
     gl.uniform1f(U.hasNearTex, grounds.nofNear ? 1 : 0);
+    gl.uniform1f(U.cloudSteps, firstPerson ? 90 : 220);
     gl.uniform1f(U.kmUnit, area.kmX / 2);
     gl.uniform1f(U.hazeA, firstPerson ? 6 : 50);
     gl.uniform1f(U.hazeB, firstPerson ? 0.03 : 0.0033);

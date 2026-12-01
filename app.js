@@ -21,6 +21,9 @@
   uniform float blend, halfZ, top, hasGround, hasFrame, byHeight;
   uniform vec4 satRect;                  // החלון המוצג בתוך תמונת הלוויין
   uniform float hasRelief, meter, noiseScale, opacity;
+  uniform sampler2D bldg, nearGround;    // גובה בניינים (מטרים כפול 2) וצילום חד של האזור הקרוב
+  uniform vec4 nearRect;                 // האזור הקרוב בסצנה: x0, z0, רוחב, עומק
+  uniform float hasNear, hasNearTex;
   out vec4 outColor;
 
   uniform float fov, kmUnit, hazeA, hazeB;
@@ -30,9 +33,14 @@
 
   const float SEA = 450.0;               // האפס של הסצנה נמצא 450 מ' מתחת לפני הים
   float seaY() { return hasRelief * SEA * meter; }
+  vec2 nearUV(vec2 xz) { return (xz - nearRect.xy) / nearRect.zw; }
+  bool inNear(vec2 u) { return hasNear > 0.5 && u.x >= 0.0 && u.y >= 0.0 && u.x <= 1.0 && u.y <= 1.0; }
   float groundY(vec2 xz) {
     if (hasRelief < 0.5) return 0.0;
-    return (texture(relief, uvOf(vec3(xz.x, 0.0, xz.y))).r + SEA) * meter;
+    float b = 0.0;
+    vec2 u = nearUV(xz);
+    if (inNear(u)) b = texture(bldg, u).r * 127.5;           // מטרים
+    return (texture(relief, uvOf(vec3(xz.x, 0.0, xz.y))).r + SEA + b) * meter;
   }
 
   // x = גובה צמרת (0..1), y = כיסוי
@@ -92,10 +100,10 @@
       vec3 mn = min(a0, a1), mx = max(a0, a1);
       float s0 = max(max(max(mn.x, mn.y), mn.z), 0.0), s1 = min(min(mx.x, mx.y), mx.z);
       float t = s0, prev = s0;
-      float stepMin = 70.0 / (kmUnit * 1000.0);
+      float mPerUnit = kmUnit * 1000.0;
       vec3 entry = eye + rd * s0;
       if (s1 > s0 && entry.y < groundY(entry.xz) - 0.002) wall = true;   // דופן החתך בשולי המפה
-      for (int i = 0; i < 560; i++) {
+      for (int i = 0; i < 900; i++) {
         if (wall) { tGround = s0; break; }
         if (t > s1) break;
         vec3 p = eye + rd * t;
@@ -110,6 +118,8 @@
           break;
         }
         prev = t;
+        // צעד קטן ליד העין (כדי לא לפספס בתים), גדל עם המרחק
+        float stepMin = hasNear > 0.5 ? (2.0 + 0.004 * t * mPerUnit) / mPerUnit : 70.0 / mPerUnit;
         t += max(stepMin, gap * 0.35);
       }
     }
@@ -117,11 +127,16 @@
       vec3 p = eye + rd * tGround;
       vec2 uv = uvOf(p);
       vec3 g = hasGround > 0.5 ? texture(ground, uv).rgb : vec3(0.12, 0.2, 0.25);
+      vec2 nu = nearUV(p.xz);
+      bool near = inNear(nu);
+      if (near && hasNearTex > 0.5) g = texture(nearGround, nu).rgb;
       if (hasRelief > 0.5) {
-        float e = 0.004;
+        float e = near ? 3.0 / (kmUnit * 1000.0) : 0.004;
         vec3 nrm = normalize(vec3(groundY(p.xz - vec2(e, 0.0)) - groundY(p.xz + vec2(e, 0.0)), 2.0 * e,
                                   groundY(p.xz - vec2(0.0, e)) - groundY(p.xz + vec2(0.0, e))));
         float lit = max(dot(nrm, SUN), 0.0);
+        // קירות בניינים: צבע אחיד (בלי למתוח את צבע הגג), גגות נשארים כמו בצילום
+        if (near && nrm.y < 0.55 && texture(bldg, nu).r > 0.0) g = vec3(0.78, 0.74, 0.68);
         g = pow(g, vec3(0.9)) * (0.55 + 0.75 * lit);
         g = mix(g, vec3(0.6, 0.7, 0.82), clamp((tGround * kmUnit - hazeA) * hazeB, 0.0, 0.8));   // אובך במרחק
       }
@@ -189,7 +204,8 @@
   gl.useProgram(prog);
   const U = {};
   for (const n of ['res', 'eye', 'fwd', 'right', 'up', 'frameA', 'frameB', 'ground', 'noise', 'blend', 'halfZ', 'top', 'hasGround', 'hasFrame', 'byHeight',
-    'relief', 'satRect', 'hasRelief', 'meter', 'noiseScale', 'opacity', 'fov', 'kmUnit', 'hazeA', 'hazeB']) {
+    'relief', 'satRect', 'hasRelief', 'meter', 'noiseScale', 'opacity', 'fov', 'kmUnit', 'hazeA', 'hazeB',
+    'bldg', 'nearGround', 'nearRect', 'hasNear', 'hasNearTex']) {
     U[n] = gl.getUniformLocation(prog, n);
   }
   gl.uniform1i(U.frameA, 0);
@@ -197,6 +213,8 @@
   gl.uniform1i(U.ground, 2);
   gl.uniform1i(U.noise, 3);
   gl.uniform1i(U.relief, 5);
+  gl.uniform1i(U.bldg, 6);
+  gl.uniform1i(U.nearGround, 7);
 
   function texture2d(internal, format, w, h, data) {
     const t = gl.createTexture();
@@ -268,12 +286,44 @@
 
   // הנוף מהבניין בנוף הגליל: נטען רק כשמבקשים אותו (הצילום נמשך חי מ-Esri)
   const NOF = window.NOF_DATA || null;
+  const BLD = window.BUILDINGS_DATA || null;
+  let bldgTex = null;
+  // מצייר את מיקומי הבניינים לתמונה: ערך האדום = גובה במטרים כפול 2
+  function buildBuildings() {
+    const N = 2560, c = document.createElement('canvas');
+    c.width = N; c.height = N;
+    const x = c.getContext('2d');
+    x.fillStyle = '#000'; x.fillRect(0, 0, N, N);
+    const n = BLD.near, k = 1e-5;
+    const sx = N / (n.east - n.west), sy = N / (n.north - n.south);
+    for (const [h, flat] of BLD.items) {
+      x.fillStyle = `rgb(${Math.min(255, Math.round(h * 2))},0,0)`;
+      x.beginPath();
+      for (let i = 0; i < flat.length; i += 2) {
+        const px = flat[i] * k * sx, py = N - flat[i + 1] * k * sy;
+        if (i === 0) x.moveTo(px, py); else x.lineTo(px, py);
+      }
+      x.closePath(); x.fill();
+    }
+    bldgTex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, bldgTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, c);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
   let nofRequested = false;
   function ensureArea(key) {
     if (key !== 'nof' || nofRequested || !NOF) return;
     nofRequested = true;
     loadImage('nof', C.esriUrl(C.AREAS.nof.bbox, 2048, 2048));
     loadHeights('nof', NOF);
+    if (BLD) {
+      loadImage('nofNear', C.esriUrl(BLD.near, 2560, 2560));
+      setTimeout(buildBuildings, 50);
+    }
   }
 
   // רעש תלת-ממדי חוזר, לצורת "צמר גפן"
@@ -483,9 +533,11 @@
   function heightAt(key, lon, lat) {
     const hd = heightData[key], b = C.AREAS[key].bbox;
     if (!hd) return 0;
-    const i = Math.max(0, Math.min(hd.w - 1, Math.floor((lon - b.west) / (b.east - b.west) * hd.w)));
-    const j = Math.max(0, Math.min(hd.h - 1, Math.floor((b.north - lat) / (b.north - b.south) * hd.h)));
-    return hd.d[j * hd.w + i];
+    const fx = Math.max(0, Math.min(hd.w - 1, (lon - b.west) / (b.east - b.west) * hd.w - 0.5));
+    const fy = Math.max(0, Math.min(hd.h - 1, (b.north - lat) / (b.north - b.south) * hd.h - 0.5));
+    const i = Math.min(hd.w - 2, Math.floor(fx)), j = Math.min(hd.h - 2, Math.floor(fy)), u = fx - i, v = fy - j;
+    const at = (ii, jj) => hd.d[jj * hd.w + ii];
+    return (at(i, j) * (1 - u) + at(i + 1, j) * u) * (1 - v) + (at(i, j + 1) * (1 - u) + at(i + 1, j + 1) * u) * v;
   }
   const PLACES = {
     region: [['ירושלים', 35.21, 31.78], ['תל אביב', 34.78, 32.08], ['חיפה', 34.99, 32.79], ['באר שבע', 34.79, 31.25],
@@ -553,9 +605,11 @@
     let eye, fwd;
     if (firstPerson) {
       // עומדים בחלון הבניין: גובה הקרקע + קומה (כ-3 מטר לקומה)
-      const v = area.viewpoint, p = C.toScene(v.lon, v.lat, area);
+      const v = (BLD && BLD.own) || area.viewpoint, p = C.toScene(v.lon, v.lat, area);
       const ground = heightData[areaKey] ? heightAt(areaKey, v.lon, v.lat) : 500;
-      eye = [p[0], (ground + 450 + 1.6 + (Number($('floor').value) - 1) * 3) * meter, p[1]];
+      // לפחות 4 מטר מעל הקרקע, כדי שהמצלמה לא תיקבר בגבעה
+      const above = Math.max(4, 1.6 + (Number($('floor').value) - 1) * 3);
+      eye = [p[0], (ground + 450 + above) * meter, p[1]];
       const cp = Math.cos(pitch);
       fwd = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp];
       const deg = ((yaw * 180 / Math.PI) % 360 + 360) % 360;
@@ -572,7 +626,7 @@
     const up = cross(right, fwd);
     const top = C.MAX_HEIGHT * meter;
 
-    [[0, a === null ? emptyTex : frames.get(a)], [1, b === null ? emptyTex : frames.get(b)], [2, grounds[areaKey] || emptyTex], [5, reliefs[areaKey] || blankRelief]].forEach(([unit, tex]) => {
+    [[0, a === null ? emptyTex : frames.get(a)], [1, b === null ? emptyTex : frames.get(b)], [2, grounds[areaKey] || emptyTex], [5, reliefs[areaKey] || blankRelief], [6, bldgTex || emptyTex], [7, grounds.nofNear || emptyTex]].forEach(([unit, tex]) => {
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_2D, tex);
     });
@@ -588,6 +642,13 @@
     gl.uniform1f(U.meter, meter);
     gl.uniform1f(U.noiseScale, firstPerson ? 3.4 : relief ? 2.6 : 1);
     gl.uniform1f(U.fov, fovNow);
+    const nb = BLD && BLD.near;
+    if (nb) {
+      const p0 = C.toScene(nb.west, nb.north, area), p1 = C.toScene(nb.east, nb.south, area);
+      gl.uniform4f(U.nearRect, p0[0], p0[1], p1[0] - p0[0], p1[1] - p0[1]);
+    }
+    gl.uniform1f(U.hasNear, firstPerson && bldgTex ? 1 : 0);
+    gl.uniform1f(U.hasNearTex, grounds.nofNear ? 1 : 0);
     gl.uniform1f(U.kmUnit, area.kmX / 2);
     gl.uniform1f(U.hazeA, firstPerson ? 6 : 50);
     gl.uniform1f(U.hazeB, firstPerson ? 0.03 : 0.0033);

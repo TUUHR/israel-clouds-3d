@@ -99,7 +99,11 @@
     region: area(BBOX),
     galil: area({ west: 34.9, south: 32.52, east: 35.8, north: 33.32 }),
     // הנוף מהבניין ברחוב הרב פנחס מילר 5, נוף הגליל (הר יונה ג'): קרקע בלבד, בלי מבנים
-    nof: Object.assign(area({ west: 35.013, south: 32.458, east: 35.673, north: 32.998 }), { viewpoint: { lon: 35.3432, lat: 32.7284 } }),
+    nof: Object.assign(area({ west: 35.013, south: 32.458, east: 35.673, north: 32.998 }), {
+      viewpoint: { lon: 35.3432, lat: 32.7284 },
+      // אזור קרוב (כ-6 ק"מ) שבו מציגים בתים וכבישים בצילום חד
+      near: { west: 35.3112, south: 32.7014, east: 35.3752, north: 32.7554 },
+    }),
   };
   const KM_X = AREAS.region.kmX, HALF_Z = AREAS.region.halfZ;
 
